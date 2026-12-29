@@ -13,6 +13,11 @@ Example: `[[os:rune platebody]]`
 - RuneScape: `r, rs3, rsw, rs, runescape`
 - Old School RuneScape: `o, 2007, osrs, osw, osrsw, os, oldschool, 2007scape, oldschoolrunescape`
 
+#### Section links
+
+Add `#` and a heading to link directly to a section, for example `[[Chat#Chat effects]]` or `[[os:Chat Interface#Public]]`.
+Spaces and underscores are interchangeable and matching ignores case. If the heading is missing, the bot links to the article.
+
 # Setup
 
 ### config.json
