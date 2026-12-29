@@ -6,6 +6,7 @@ import time
 import json
 import requests
 import os
+from urllib.parse import quote, urldefrag
 # Initialize praw object with config info and watch comment stream
 def main():
     config = get_config()
@@ -43,7 +44,9 @@ def build_reply(wiki_data, subreddit, truncate):
     sites = []
     for item in wiki_data:
         sites.append(item['site'])
-        results += "**[%s](%s)** | %s \n\n> %s \n\n" % (item['result_name'], re.escape(item['result_url']), item['result_url'], item['description'])
+        # Parentheses can close a Markdown destination. Keep the fragment separator intact.
+        link = item['result_url'].replace('(', '%28').replace(')', '%29')
+        results += "**[%s](%s)** | %s \n\n> %s \n\n" % (item['result_name'], link, item['result_url'], item['description'])
     if sites.count('osrs') >= 1 and sites.count('rs3') >= 1:
         headline = "%s RuneScape Wiki + %s OSRS Wiki %s" % (sites.count('rs3'), sites.count('osrs'), "articles" if sites.count('osrs') > 1 else "article")
     elif sites.count('osrs') >= 1:
@@ -54,8 +57,23 @@ def build_reply(wiki_data, subreddit, truncate):
         return "I found %s for your search. \n\n %s --- \n\n ^RuneScape&#x2005;Wiki&#x2005;linker&#x2005;|&#x2005;This&#x2005;was&#x2005;generated&#x2005;automatically." %        (headline, results)
     else:
         return "I found %s for your search. *(%s %s ignored. Limit 6 results per comment.)* \n\n %s --- \n\n ^RuneScape&#x2005;Wiki&#x2005;linker&#x2005;|&#x2005;This&#x2005;was&#x2005;generated&#x2005;automatically." %        (headline, truncate, "search was" if truncate == 1 else "searches were", results)
+
+def section_url(url, section, headings):
+    def normalize(text):
+        return ' '.join(text.replace('_', ' ').casefold().split())
+
+    target = normalize(section)
+    for heading in headings:
+        anchor = heading.get('anchor', '')
+        if anchor and normalize(anchor) == target:
+            # MediaWiki omits linkAnchor when it is identical to anchor.
+            fragment = quote(heading.get('linkAnchor', anchor), safe='%')
+            return urldefrag(url).url + '#' + fragment
+    return url
+
+
 # Access the rs-wiki api to get relevant data per search term
-def get_wiki_info(value, site):
+def get_wiki_info(value, site, section=''):
     print("getting data", value, site)
     # RS3 and OSRS searches use different api endpoints. 
     # OPENSEARCH takes a search term and finds a matching rs-wiki page, then returns it.
@@ -63,6 +81,8 @@ def get_wiki_info(value, site):
     api_osrs = "https://oldschool.runescape.wiki/api.php"
     params_OPENSEARCH = {'action': 'opensearch', 'search': value}
     params_PARSE = {'action': 'parse', 'prop': 'properties', 'redirects': 1, 'format': 'json'}
+    if section:
+        params_PARSE['prop'] = 'properties|tocdata'
     try:
         if site == "osrs":
             response = requests.get(api_osrs, params=params_OPENSEARCH)
@@ -75,15 +95,20 @@ def get_wiki_info(value, site):
                 response = requests.get(api_osrs, params=params_PARSE)
             else:
                 response = requests.get(api_rs, params=params_PARSE)
-            description_page = response.json()
             try:
-                if description_page['parse']['title'] not in "Nonexistence":
-                    for prop in description_page['parse']['properties']:
+                page = response.json()['parse']
+                if page['title'] != "Nonexistence":
+                    description = ''
+                    for prop in page.get('properties', []):
                         if prop['name'] == "description":
                             description = prop['*']
+                    url = search_results[3][0]
+                    if section:
+                        headings = page.get('tocdata', {}).get('sections', [])
+                        url = section_url(url, section, headings)
                     return {
                         'result_name': search_results[1][0],
-                        'result_url': search_results[3][0],
+                        'result_url': url,
                         'description': description,
                         'site': site
                     }
@@ -111,7 +136,11 @@ def process_comment(comment):
         print("found match", match)
         for page in match:
             # Simple check to make sure search term isn't spam although it shouldn't affect anything
-            if len(page) < 75 and not page.isdigit():
+            if len(page) < 75:
+                # A colon in a heading is part of the heading, not a site modifier.
+                page, _, section = page.partition('#')
+                if page.strip().isdigit():
+                    continue
                 # Check for site modifiers
                 mod_split = page.split(":", 1)
                 if len(mod_split) == 2:
@@ -128,7 +157,10 @@ def process_comment(comment):
                 # Default case when no modifier
                 else:
                     site = 'rs3' if comment.subreddit == 'runescape' else 'osrs'
-                result = get_wiki_info(page, site)
+                page = page.strip()
+                if not page:
+                    continue
+                result = get_wiki_info(page, site, section.strip())
                 if result and len(wiki_data) < 6:
                     wiki_data.append(result)
         if wiki_data:
